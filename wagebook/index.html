@@ -262,6 +262,7 @@ h3 { font-size: 15px; margin: 18px 0 8px; }
   <section class="card" id="fundCard">
     <h2>Salary Account</h2>
     <div id="fundSummary"></div>
+    <div id="openingBox"></div>
     <div class="seg">
       <button type="button" id="fundTypeIn" class="segbtn active">Income</button>
       <button type="button" id="fundTypeExpense" class="segbtn">Expense</button>
@@ -348,7 +349,7 @@ function dayTitle(k) {
 
 function seed() {
   var w = { id: uid(), name: "Sunny", openingBalance: 0, jobs: DEFAULT_JOBS.slice(), days: {} };
-  return { workers: [w], activeWorkerId: w.id, fund: { entries: [] } };
+  return { workers: [w], activeWorkerId: w.id, fund: { entries: [], opening: null } };
 }
 
 function validData(d) {
@@ -376,7 +377,11 @@ function validData(d) {
   if (!d.workers.some(function (w) { return w.id === d.activeWorkerId; })) {
     d.activeWorkerId = d.workers[0].id;
   }
-  if (!d.fund || !Array.isArray(d.fund.entries)) d.fund = { entries: [] };
+  if (!d.fund || !Array.isArray(d.fund.entries)) d.fund = { entries: [], opening: null };
+  var op = d.fund.opening;
+  d.fund.opening = (op && typeof op.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(op.date)
+    && isFinite(Number(op.amount)) && Math.trunc(Number(op.amount)) > 0)
+    ? { amount: Math.trunc(Number(op.amount)), date: op.date } : null;
   d.fund.entries = d.fund.entries.filter(function (e) {
     return e && (e.kind === "in" || e.kind === "expense")
       && typeof e.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.date)
@@ -476,6 +481,8 @@ function fundAdvances() {
 }
 function fundBalance(uptoKey) {
   var total = 0, i;
+  var op = data.fund.opening;
+  if (op && (!uptoKey || op.date <= uptoKey)) total += op.amount;
   var entries = data.fund.entries;
   for (i = 0; i < entries.length; i++) {
     if (uptoKey && entries[i].date > uptoKey) continue;
@@ -512,6 +519,10 @@ function fundRows(y, m) {
     if (e.date.indexOf(prefix) !== 0) continue;
     rows.push({ date: e.date, kind: e.kind, id: e.id, amount: e.amount, note: e.note || "" });
   }
+  var op = data.fund.opening;
+  if (op && op.date.indexOf(prefix) === 0) {
+    rows.push({ date: op.date, kind: "opening", amount: op.amount, note: "" });
+  }
   var advs = fundAdvances();
   for (i = 0; i < advs.length; i++) {
     if (advs[i].date.indexOf(prefix) !== 0) continue;
@@ -523,13 +534,14 @@ function fundRows(y, m) {
 function fundRowHtml(r, withDate) {
   var label, cls, sign;
   if (r.kind === "in") { label = "Income"; cls = "blue"; sign = "+"; }
+  else if (r.kind === "opening") { label = "Opening fund"; cls = "blue"; sign = "+"; }
   else if (r.kind === "expense") { label = "Expense"; cls = "red"; sign = "−"; }
   else { label = "Advance — " + esc(r.worker); cls = "red"; sign = "−"; }
   var sub = [];
   if (withDate) sub.push(dayTitle(r.date).split(",")[0] + " " + parseKey(r.date).d);
   if (r.note) sub.push(esc(r.note));
   var btns = "";
-  if (r.kind !== "advance") {
+  if (r.kind === "in" || r.kind === "expense") {
     btns = '<div class="entry-btns">' +
       '<button type="button" class="mini-btn" onclick="editFundEntry(\'' + r.id + '\')">Edit</button>' +
       '<button type="button" class="mini-btn del" onclick="deleteFundEntry(\'' + r.id + '\')">×</button></div>';
@@ -553,11 +565,50 @@ function renderFund() {
     : '<p class="empty">No fund entries this month.</p>';
   el("fundTypeIn").classList.toggle("active", fundFormKind === "in");
   el("fundTypeExpense").classList.toggle("active", fundFormKind === "expense");
+  renderFundOpening();
+}
+function renderFundOpening() {
+  var op = data.fund.opening;
+  var html = '<div class="entry-type" style="margin-top:6px">Opening fund (initial)</div>';
+  if (op) {
+    html += '<div class="sum-row"><span>Opening fund · ' + dayTitle(op.date).split(",")[0] + " " + parseKey(op.date).d + '</span><span>' + fmt(op.amount) + "</span></div>";
+  }
+  html += '<label class="fld">Opening date' +
+    '<input id="openingDate" type="date" value="' + (op ? op.date : "") + '"></label>' +
+    '<label class="fld">Opening amount ₹' +
+    '<input id="openingAmount" type="number" inputmode="numeric" min="1" step="1" value="' + (op ? op.amount : "") + '"></label>' +
+    '<div class="form-btns">' +
+    '<button type="button" class="btn" id="openingSetBtn">' + (op ? "Update opening fund" : "Set opening fund") + "</button>" +
+    (op ? '<button type="button" class="btn ghost" id="openingClearBtn">Clear</button>' : "") +
+    "</div>";
+  el("openingBox").innerHTML = html;
+  el("openingSetBtn").onclick = saveFundOpening;
+  if (op) el("openingClearBtn").onclick = clearFundOpening;
+}
+function saveFundOpening() {
+  var amt = Math.trunc(Number(el("openingAmount").value));
+  var dt = el("openingDate").value;
+  if (!amt || amt <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(dt)) {
+    alert("Enter the opening amount and date.");
+    return;
+  }
+  data.fund.opening = { amount: amt, date: dt };
+  save();
+  renderAll();
+}
+function clearFundOpening() {
+  data.fund.opening = null;
+  save();
+  renderAll();
 }
 function renderDayFund() {
   var box = el("dayFund");
   if (!selectedKey) { box.innerHTML = ""; return; }
   var rows = [], i;
+  var op = data.fund.opening;
+  if (op && op.date === selectedKey) {
+    rows.push({ date: op.date, kind: "opening", amount: op.amount, note: "" });
+  }
   var entries = data.fund.entries;
   for (i = 0; i < entries.length; i++) {
     if (entries[i].date === selectedKey) {
@@ -703,9 +754,11 @@ function renderCalendar() {
       if (hasBonus) html += '<span class="dot" title="Bonus"></span>';
       if (day.leave) html += '<span class="lv">L</span>';
     }
-    for (var fi = 0; fi < data.fund.entries.length; fi++) {
-      if (data.fund.entries[fi].date === k) { html += '<span class="fdot" title="Salary Account"></span>'; break; }
+    var hasFund = (data.fund.opening && data.fund.opening.date === k);
+    for (var fi = 0; !hasFund && fi < data.fund.entries.length; fi++) {
+      if (data.fund.entries[fi].date === k) hasFund = true;
     }
+    if (hasFund) html += '<span class="fdot" title="Salary Account"></span>';
     html += "</button>";
   }
   el("calGrid").innerHTML = html;
@@ -1128,7 +1181,11 @@ function shareMonth() {
     "Balance: " + fmt(s.closing)
   ];
   var fs = fundMonthStats(viewYear, viewMonth);
-  lines.push("Salary Account — Income: " + fmt(fs.income) + " · Expenses: " + fmt(fs.expenses) + " · Fund balance: " + fmt(fundBalance()));
+  var opLine = "";
+  if (data.fund.opening && data.fund.opening.date.indexOf(viewYear + "-" + pad(viewMonth + 1) + "-") === 0) {
+    opLine = "Opening fund: " + fmt(data.fund.opening.amount) + " · ";
+  }
+  lines.push("Salary Account — " + opLine + "Income: " + fmt(fs.income) + " · Expenses: " + fmt(fs.expenses) + " · Fund balance: " + fmt(fundBalance()));
   window.open("https://wa.me/?text=" + encodeURIComponent(lines.join("\n")), "_blank");
 }
 
