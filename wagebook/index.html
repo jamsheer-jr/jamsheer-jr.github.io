@@ -81,6 +81,10 @@ h3 { font-size: 15px; margin: 18px 0 8px; }
 .amt.green { color: #047857; }
 .amt.red { color: #dc2626; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: #d97706; position: absolute; top: 5px; right: 5px; }
+.fdot { width: 7px; height: 7px; border-radius: 50%; background: #2563eb; position: absolute; top: 5px; left: 5px; }
+.v-blue { color: #2563eb; }
+.entry-amt.blue { color: #2563eb; }
+.fund-bal { font-size: 26px; font-weight: 700; color: #1d4ed8; }
 .lv { position: absolute; bottom: 3px; right: 5px; font-size: 10px; color: #6b7280; font-weight: 700; }
 
 .day-head, .sheet-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -237,6 +241,11 @@ h3 { font-size: 15px; margin: 18px 0 8px; }
         <button type="button" class="btn ghost" id="addBonusBtn" hidden>+ Add bonus</button>
       </div>
     </form>
+    <div class="day-totals" id="dayFund"></div>
+    <div class="form-btns">
+      <button type="button" class="btn" id="dayFundInBtn">+ Fund received</button>
+      <button type="button" class="btn" id="dayFundExpBtn">+ Expense</button>
+    </div>
   </section>
 
   <section class="card">
@@ -248,6 +257,30 @@ h3 { font-size: 15px; margin: 18px 0 8px; }
   <section class="card">
     <h2>Last month <span id="lastMonthName" class="muted"></span></h2>
     <div id="lastSummary"></div>
+  </section>
+
+  <section class="card" id="fundCard">
+    <h2>Salary Account</h2>
+    <div id="fundSummary"></div>
+    <div class="seg">
+      <button type="button" id="fundTypeIn" class="segbtn active">Income</button>
+      <button type="button" id="fundTypeExpense" class="segbtn">Expense</button>
+    </div>
+    <label class="fld">Date
+      <input id="fundDate" type="date">
+    </label>
+    <label class="fld">Amount ₹
+      <input id="fundAmount" type="number" inputmode="numeric" min="1" step="1">
+    </label>
+    <label class="fld">Note (optional)
+      <input id="fundNote" type="text" maxlength="120" placeholder="Owner fund, tea, materials…">
+    </label>
+    <div class="form-btns">
+      <button type="button" class="btn primary" id="fundSaveBtn">Add</button>
+      <button type="button" class="btn ghost" id="fundCancelBtn" hidden>Cancel</button>
+    </div>
+    <h3 id="fundMonthTitle"></h3>
+    <div id="fundEntries"></div>
   </section>
 
   <p class="foot">Data is saved only on this phone.</p>
@@ -315,7 +348,7 @@ function dayTitle(k) {
 
 function seed() {
   var w = { id: uid(), name: "Sunny", openingBalance: 0, jobs: DEFAULT_JOBS.slice(), days: {} };
-  return { workers: [w], activeWorkerId: w.id };
+  return { workers: [w], activeWorkerId: w.id, fund: { entries: [] } };
 }
 
 function validData(d) {
@@ -343,6 +376,17 @@ function validData(d) {
   if (!d.workers.some(function (w) { return w.id === d.activeWorkerId; })) {
     d.activeWorkerId = d.workers[0].id;
   }
+  if (!d.fund || !Array.isArray(d.fund.entries)) d.fund = { entries: [] };
+  d.fund.entries = d.fund.entries.filter(function (e) {
+    return e && (e.kind === "in" || e.kind === "expense")
+      && typeof e.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.date)
+      && isFinite(Number(e.amount)) && Math.trunc(Number(e.amount)) > 0;
+  });
+  d.fund.entries.forEach(function (e) {
+    e.amount = Math.trunc(Number(e.amount));
+    if (typeof e.id !== "string") e.id = uid();
+    if (typeof e.note !== "string") e.note = "";
+  });
   return true;
 }
 
@@ -368,6 +412,8 @@ var formType = "wage";
 var formMode = "Cash";
 var selectMode = false;
 var ticked = {};
+var fundFormKind = "in";
+var fundEditingId = null;
 
 function activeWorker() {
   for (var i = 0; i < data.workers.length; i++) {
@@ -411,12 +457,200 @@ function monthStats(w, y, m) {
   };
 }
 
+function fundAdvances() {
+  var out = [];
+  for (var i = 0; i < data.workers.length; i++) {
+    var w = data.workers[i];
+    var keys = Object.keys(w.days);
+    for (var k = 0; k < keys.length; k++) {
+      var day = w.days[keys[k]];
+      for (var j = 0; j < day.entries.length; j++) {
+        var e = day.entries[j];
+        if (e.type === "advance") {
+          out.push({ date: keys[k], amount: Math.trunc(e.amount) || 0, worker: w.name, mode: e.mode || "", desc: e.desc || "" });
+        }
+      }
+    }
+  }
+  return out;
+}
+function fundBalance(uptoKey) {
+  var total = 0, i;
+  var entries = data.fund.entries;
+  for (i = 0; i < entries.length; i++) {
+    if (uptoKey && entries[i].date > uptoKey) continue;
+    total += entries[i].kind === "in" ? entries[i].amount : -entries[i].amount;
+  }
+  var advs = fundAdvances();
+  for (i = 0; i < advs.length; i++) {
+    if (uptoKey && advs[i].date > uptoKey) continue;
+    total -= advs[i].amount;
+  }
+  return total;
+}
+function fundMonthStats(y, m) {
+  var income = 0, expenses = 0, advances = 0, i;
+  var prefix = y + "-" + pad(m + 1) + "-";
+  var entries = data.fund.entries;
+  for (i = 0; i < entries.length; i++) {
+    if (entries[i].date.indexOf(prefix) !== 0) continue;
+    if (entries[i].kind === "in") income += entries[i].amount; else expenses += entries[i].amount;
+  }
+  var advs = fundAdvances();
+  for (i = 0; i < advs.length; i++) {
+    if (advs[i].date.indexOf(prefix) === 0) advances += advs[i].amount;
+  }
+  var dim = new Date(y, m + 1, 0).getDate();
+  return { income: income, expenses: expenses, advances: advances, closing: fundBalance(keyOf(y, m, dim)) };
+}
+function fundRows(y, m) {
+  var prefix = y + "-" + pad(m + 1) + "-";
+  var rows = [], i;
+  var entries = data.fund.entries;
+  for (i = 0; i < entries.length; i++) {
+    var e = entries[i];
+    if (e.date.indexOf(prefix) !== 0) continue;
+    rows.push({ date: e.date, kind: e.kind, id: e.id, amount: e.amount, note: e.note || "" });
+  }
+  var advs = fundAdvances();
+  for (i = 0; i < advs.length; i++) {
+    if (advs[i].date.indexOf(prefix) !== 0) continue;
+    rows.push({ date: advs[i].date, kind: "advance", amount: advs[i].amount, worker: advs[i].worker, note: advs[i].desc || advs[i].mode || "" });
+  }
+  rows.sort(function (a, b) { return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0); });
+  return rows;
+}
+function fundRowHtml(r, withDate) {
+  var label, cls, sign;
+  if (r.kind === "in") { label = "Income"; cls = "blue"; sign = "+"; }
+  else if (r.kind === "expense") { label = "Expense"; cls = "red"; sign = "−"; }
+  else { label = "Advance — " + esc(r.worker); cls = "red"; sign = "−"; }
+  var sub = [];
+  if (withDate) sub.push(dayTitle(r.date).split(",")[0] + " " + parseKey(r.date).d);
+  if (r.note) sub.push(esc(r.note));
+  var btns = "";
+  if (r.kind !== "advance") {
+    btns = '<div class="entry-btns">' +
+      '<button type="button" class="mini-btn" onclick="editFundEntry(\'' + r.id + '\')">Edit</button>' +
+      '<button type="button" class="mini-btn del" onclick="deleteFundEntry(\'' + r.id + '\')">×</button></div>';
+  }
+  return '<div class="entry-row"><div class="entry-main">' +
+    '<div class="entry-type">' + label + "</div>" +
+    (sub.length ? '<div class="entry-sub">' + sub.join(" · ") + "</div>" : "") +
+    '</div><div class="entry-amt ' + cls + '">' + sign + " " + fmt(r.amount) + "</div>" + btns + "</div>";
+}
+function renderFund() {
+  var s = fundMonthStats(viewYear, viewMonth);
+  el("fundSummary").innerHTML =
+    '<div class="sum-row"><span>Fund balance</span><span class="fund-bal">' + fmt(fundBalance()) + "</span></div>" +
+    '<div class="sum-row"><span>Income this month</span><span class="v-blue">' + fmt(s.income) + "</span></div>" +
+    '<div class="sum-row"><span>Advances given</span><span class="v-red">' + fmt(s.advances) + "</span></div>" +
+    '<div class="sum-row"><span>Expenses</span><span class="v-red">' + fmt(s.expenses) + "</span></div>";
+  el("fundMonthTitle").textContent = monthName(viewYear, viewMonth);
+  var rows = fundRows(viewYear, viewMonth);
+  el("fundEntries").innerHTML = rows.length
+    ? rows.map(function (r) { return fundRowHtml(r, true); }).join("")
+    : '<p class="empty">No fund entries this month.</p>';
+  el("fundTypeIn").classList.toggle("active", fundFormKind === "in");
+  el("fundTypeExpense").classList.toggle("active", fundFormKind === "expense");
+}
+function renderDayFund() {
+  var box = el("dayFund");
+  if (!selectedKey) { box.innerHTML = ""; return; }
+  var rows = [], i;
+  var entries = data.fund.entries;
+  for (i = 0; i < entries.length; i++) {
+    if (entries[i].date === selectedKey) {
+      rows.push({ date: entries[i].date, kind: entries[i].kind, id: entries[i].id, amount: entries[i].amount, note: entries[i].note || "" });
+    }
+  }
+  var html = '<div class="entry-type" style="margin-top:6px">Salary Account</div>';
+  html += rows.length
+    ? rows.map(function (r) { return fundRowHtml(r, false); }).join("")
+    : '<p class="empty">No fund entry this day.</p>';
+  html += '<div class="sum-row total"><span>Fund balance up to this date</span><span>' + fmt(fundBalance(selectedKey)) + "</span></div>";
+  box.innerHTML = html;
+}
+function setFundKind(k) { fundFormKind = k; renderFund(); }
+function resetFundForm() {
+  fundEditingId = null;
+  fundFormKind = "in";
+  el("fundAmount").value = "";
+  el("fundNote").value = "";
+  el("fundDate").value = selectedKey || keyOf(now.getFullYear(), now.getMonth(), now.getDate());
+  el("fundSaveBtn").textContent = "Add";
+  el("fundCancelBtn").hidden = true;
+  renderFund();
+}
+function openFundForm(kind, dateKey) {
+  fundEditingId = null;
+  fundFormKind = kind;
+  el("fundDate").value = dateKey || selectedKey || keyOf(now.getFullYear(), now.getMonth(), now.getDate());
+  el("fundAmount").value = "";
+  el("fundNote").value = "";
+  el("fundSaveBtn").textContent = "Add";
+  el("fundCancelBtn").hidden = true;
+  renderFund();
+  var card = el("fundCard");
+  if (card.scrollIntoView) card.scrollIntoView({ block: "start" });
+  el("fundAmount").focus();
+}
+function saveFundEntry() {
+  var amt = Math.trunc(Number(el("fundAmount").value));
+  if (!amt || amt <= 0) { alert("Enter an amount"); return; }
+  var date = el("fundDate").value;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { alert("Pick a date"); return; }
+  var note = el("fundNote").value.trim();
+  if (fundEditingId) {
+    for (var i = 0; i < data.fund.entries.length; i++) {
+      if (data.fund.entries[i].id === fundEditingId) {
+        data.fund.entries[i] = { id: fundEditingId, date: date, kind: fundFormKind, amount: amt, note: note };
+        break;
+      }
+    }
+  } else {
+    data.fund.entries.push({ id: uid(), date: date, kind: fundFormKind, amount: amt, note: note });
+  }
+  save();
+  resetFundForm();
+  renderAll();
+}
+function editFundEntry(id) {
+  for (var i = 0; i < data.fund.entries.length; i++) {
+    var e = data.fund.entries[i];
+    if (e.id === id) {
+      fundEditingId = id;
+      fundFormKind = e.kind;
+      el("fundDate").value = e.date;
+      el("fundAmount").value = e.amount;
+      el("fundNote").value = e.note || "";
+      el("fundSaveBtn").textContent = "Save";
+      el("fundCancelBtn").hidden = false;
+      renderFund();
+      var card = el("fundCard");
+      if (card.scrollIntoView) card.scrollIntoView({ block: "start" });
+      el("fundAmount").focus();
+      return;
+    }
+  }
+}
+function deleteFundEntry(id) {
+  if (!confirm("Delete this fund entry?")) return;
+  for (var i = 0; i < data.fund.entries.length; i++) {
+    if (data.fund.entries[i].id === id) { data.fund.entries.splice(i, 1); break; }
+  }
+  if (fundEditingId === id) resetFundForm();
+  save();
+  renderAll();
+}
+
 function renderAll() {
   renderWorkers();
   renderBalance();
   renderCalendar();
   renderDay();
   renderSummary();
+  renderFund();
   renderBulkBar();
 }
 
@@ -469,6 +703,9 @@ function renderCalendar() {
       if (hasBonus) html += '<span class="dot" title="Bonus"></span>';
       if (day.leave) html += '<span class="lv">L</span>';
     }
+    for (var fi = 0; fi < data.fund.entries.length; fi++) {
+      if (data.fund.entries[fi].date === k) { html += '<span class="fdot" title="Salary Account"></span>'; break; }
+    }
     html += "</button>";
   }
   el("calGrid").innerHTML = html;
@@ -508,6 +745,7 @@ function renderDay() {
   el("dayEntries").innerHTML = html;
   el("dayTotals").innerHTML =
     '<div class="sum-row total"><span>Balance up to this date</span><span>' + fmt(computeBalance(w, selectedKey)) + "</span></div>";
+  renderDayFund();
   if (!editingId) resetForm();
 }
 
@@ -889,6 +1127,8 @@ function shareMonth() {
     "Advances: " + fmt(s.advances),
     "Balance: " + fmt(s.closing)
   ];
+  var fs = fundMonthStats(viewYear, viewMonth);
+  lines.push("Salary Account — Income: " + fmt(fs.income) + " · Expenses: " + fmt(fs.expenses) + " · Fund balance: " + fmt(fundBalance()));
   window.open("https://wa.me/?text=" + encodeURIComponent(lines.join("\n")), "_blank");
 }
 
@@ -928,6 +1168,13 @@ function init() {
   el("importBtn").onclick = function () { el("importFile").click(); };
   el("importFile").addEventListener("change", importFileChanged);
   el("clearBtn").onclick = clearData;
+  el("fundTypeIn").onclick = function () { setFundKind("in"); };
+  el("fundTypeExpense").onclick = function () { setFundKind("expense"); };
+  el("fundSaveBtn").onclick = saveFundEntry;
+  el("fundCancelBtn").onclick = resetFundForm;
+  el("dayFundInBtn").onclick = function () { openFundForm("in", selectedKey); };
+  el("dayFundExpBtn").onclick = function () { openFundForm("expense", selectedKey); };
+  el("fundDate").value = keyOf(now.getFullYear(), now.getMonth(), now.getDate());
   if ("serviceWorker" in navigator && typeof location !== "undefined" && location.protocol.indexOf("http") === 0) {
     try { navigator.serviceWorker.register("./sw.js"); } catch (e) { /* offline use still works without it */ }
   }
