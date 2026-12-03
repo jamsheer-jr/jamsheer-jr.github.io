@@ -1,5 +1,5 @@
 /* Wage Book service worker: cache-first for same-origin GET requests. */
-var CACHE = "wagebook-v9";
+var CACHE = "wagebook-v10";
 var ASSETS = [
   "./",
   "./index.html",
